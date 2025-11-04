@@ -1,5 +1,6 @@
 use crate::executor::{execute_command, ExecutionLog, ExecutionResult};
 use crate::models::{ClientMessage, ServerMessage};
+use crate::state::ClientState;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio::time::{interval, sleep, Duration};
@@ -13,13 +14,15 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 pub struct WsClient {
     server_url: String,
     client_id: String,
+    state: ClientState,
 }
 
 impl WsClient {
-    pub fn new(server_url: String, client_id: String) -> Self {
+    pub fn new(server_url: String, client_id: String, state: ClientState) -> Self {
         Self {
             server_url,
             client_id,
+            state,
         }
     }
 
@@ -145,23 +148,44 @@ impl WsClient {
             } => {
                 info!("Received command for session: {}", session_id);
 
+                // 명령 이력 시작 기록
+                self.state
+                    .history_manager
+                    .start_command(session_id.clone(), &command);
+
                 // 명령 실행을 별도 태스크로 처리
+                let state = self.state.clone();
                 tokio::spawn(async move {
                     let (exec_log_tx, mut exec_log_rx) = mpsc::unbounded_channel::<ExecutionLog>();
 
-                    // 로그 전송 태스크
+                    // 로그 전송 및 파일 저장 태스크
                     let log_tx_clone = log_tx.clone();
+                    let state_clone = state.clone();
                     let log_forward_task = tokio::spawn(async move {
                         while let Some(log) = exec_log_rx.recv().await {
                             let client_msg = match log {
-                                ExecutionLog::Stdout(sid, data) => ClientMessage::Stdout {
-                                    session_id: sid,
-                                    data,
-                                },
-                                ExecutionLog::Stderr(sid, data) => ClientMessage::Stderr {
-                                    session_id: sid,
-                                    data,
-                                },
+                                ExecutionLog::Stdout(sid, data) => {
+                                    // 로그 파일에 저장
+                                    if let Err(e) = state_clone.log_manager.append_stdout(&sid, &data)
+                                    {
+                                        error!("Failed to save stdout log: {}", e);
+                                    }
+                                    ClientMessage::Stdout {
+                                        session_id: sid,
+                                        data,
+                                    }
+                                }
+                                ExecutionLog::Stderr(sid, data) => {
+                                    // 로그 파일에 저장
+                                    if let Err(e) = state_clone.log_manager.append_stderr(&sid, &data)
+                                    {
+                                        error!("Failed to save stderr log: {}", e);
+                                    }
+                                    ClientMessage::Stderr {
+                                        session_id: sid,
+                                        data,
+                                    }
+                                }
                             };
                             if log_tx_clone.send(client_msg).is_err() {
                                 break;
@@ -175,13 +199,21 @@ impl WsClient {
                     // 로그 전송 태스크 완료 대기
                     log_forward_task.abort();
 
-                    // 실행 결과 전송
+                    // 실행 결과 전송 및 이력 업데이트
                     let result_msg = match result {
-                        ExecutionResult::Success(exit_code) => ClientMessage::CommandComplete {
-                            session_id,
-                            exit_code,
-                        },
+                        ExecutionResult::Success(exit_code) => {
+                            state
+                                .history_manager
+                                .complete_command(&session_id, exit_code);
+                            ClientMessage::CommandComplete {
+                                session_id,
+                                exit_code,
+                            }
+                        }
                         ExecutionResult::Failed(error) => {
+                            state
+                                .history_manager
+                                .fail_command(&session_id, error.clone());
                             ClientMessage::CommandFailed { session_id, error }
                         }
                     };

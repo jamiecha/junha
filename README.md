@@ -23,6 +23,15 @@ Axum 기반의 서버-클라이언트 구조로 웹소켓을 통해 원격 명�
   - 로컬 프로그램 실행 (stdout/stderr 실시간 스트리밍)
   - SSH 원격 명령 실행
   - REST API 호출
+- **Admin UI (REST API)** - 포트 3000 (변경 가능)
+  - `GET /admin/history` - 지난 N일간 명령 실행 이력 조회
+  - `GET /admin/running` - 현재 실행중인 명령 조회
+  - `GET /admin/stats` - 통계 정보 (성공/실패 비율 등)
+  - `GET /admin/logs/:session_id` - 특정 세션의 로그 조회
+- **자동 로그 관리**
+  - 로그 파일을 `client_logs/` 디렉토리에 저장
+  - 명령 실행 이력을 `client_history.json`에 저장
+  - 7일 이상된 로그 자동 삭제
 
 ## 빌드
 
@@ -56,12 +65,13 @@ cd client
 cargo run --release
 
 # 환경변수로 설정
-SERVER_URL=ws://your-server:8080/ws CLIENT_ID=my-client cargo run --release
+SERVER_URL=ws://your-server:8080/ws CLIENT_ID=my-client ADMIN_PORT=3000 cargo run --release
 ```
 
 환경변수:
 - `SERVER_URL`: 서버 WebSocket URL (기본값: `ws://localhost:8080/ws`)
 - `CLIENT_ID`: 클라이언트 ID (기본값: `{hostname}_{pid}`)
+- `ADMIN_PORT`: Admin API 서버 포트 (기본값: `3000`)
 
 ## API 사용 예제
 
@@ -155,7 +165,7 @@ curl -X POST http://localhost:8080/jobs \
   }'
 ```
 
-### 6. 모든 세션 조회 (Admin)
+### 6. 모든 세션 조회 (서버 Admin)
 
 ```bash
 curl http://localhost:9090/admin/sessions
@@ -176,14 +186,78 @@ curl http://localhost:9090/admin/sessions
 ]
 ```
 
+### 7. 클라이언트 명령 이력 조회
+
+```bash
+# 지난 7일간 이력
+curl http://localhost:3000/admin/history
+
+# 지난 1일간 이력
+curl http://localhost:3000/admin/history?days=1
+```
+
+응답:
+```json
+[
+  {
+    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+    "command_type": "local_exec",
+    "command_detail": "echo Hello, World!",
+    "status": "completed",
+    "start_time": "2025-01-01T12:00:00Z",
+    "end_time": "2025-01-01T12:00:01Z",
+    "exit_code": 0,
+    "error": null
+  }
+]
+```
+
+### 8. 클라이언트 실행중인 명령 조회
+
+```bash
+curl http://localhost:3000/admin/running
+```
+
+### 9. 클라이언트 통계 조회
+
+```bash
+curl http://localhost:3000/admin/stats?days=7
+```
+
+응답:
+```json
+{
+  "total": 10,
+  "completed": 8,
+  "failed": 1,
+  "running": 1,
+  "success_rate": 80.0
+}
+```
+
+### 10. 클라이언트 세션 로그 조회
+
+```bash
+curl http://localhost:3000/admin/logs/{session_id}
+```
+
+응답:
+```json
+{
+  "logs": "[2025-01-01 12:00:00.123] [STDOUT] Hello, World!\n"
+}
+```
+
 ## 아키텍처
 
 ```
 외부 시스템 → REST API (8080) → 서버 → WebSocket → 클라이언트 → 명령 실행
-                                    ↓
-                              로그 저장 (logs/)
-                                    ↓
-                              Admin API (9090)
+                                    ↓                       ↓
+                              로그 저장 (logs/)      로그 저장 (client_logs/)
+                                    ↓                       ↓
+                              Admin API (9090)        Admin API (3000)
+                                                            ↓
+                                                      이력 저장 (client_history.json)
 ```
 
 ## 세션 상태
@@ -195,7 +269,14 @@ curl http://localhost:9090/admin/sessions
 
 ## 로그 관리
 
+### 서버
 - 모든 로그는 `logs/{session_id}.log` 형식으로 저장됩니다
+- 백그라운드 태스크가 1시간마다 7일 이상된 로그를 자동 삭제합니다
+- 로그 형식: `[timestamp] [STDOUT|STDERR] message`
+
+### 클라이언트
+- 실행 로그는 `client_logs/{session_id}.log` 형식으로 저장됩니다
+- 명령 실행 이력은 `client_history.json`에 JSON 형식으로 저장됩니다
 - 백그라운드 태스크가 1시간마다 7일 이상된 로그를 자동 삭제합니다
 - 로그 형식: `[timestamp] [STDOUT|STDERR] message`
 
@@ -222,8 +303,12 @@ junha/
 └── client/
     └── src/
         ├── main.rs           # 클라이언트 진입점
+        ├── api/              # Admin REST API 핸들러
         ├── websocket/        # WebSocket 클라이언트
         ├── executor/         # 명령 실행기
+        ├── history/          # 명령 이력 관리
+        ├── log_manager/      # 로그 파일 관리
+        ├── state/            # 상태 관리
         └── models/           # 데이터 모델
 ```
 

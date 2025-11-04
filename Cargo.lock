@@ -186,7 +186,9 @@ dependencies = [
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
+ "dashmap",
  "futures-util",
  "hostname",
  "reqwest",
@@ -195,6 +197,7 @@ dependencies = [
  "ssh2",
  "tokio",
  "tokio-tungstenite 0.21.0",
+ "tower-http",
  "tracing",
  "tracing-subscriber",
  "uuid",
